@@ -59316,15 +59316,26 @@ fn fetch_text_limited(url: &str, limit: u64) -> Result<String, String> {
 /// usable version; `Err` = BOTH feeds failed to fetch (treated as offline → the frontend stays
 /// silent). Runs blocking HTTP, so call via `spawn_blocking`.
 fn fetch_latest_version() -> Result<Option<String>, String> {
+    fetch_latest_version_for_target(std::env::consts::OS, std::env::consts::ARCH, fetch_text)
+}
+
+fn fetch_latest_version_for_target(
+    os: &str,
+    arch: &str,
+    fetch: impl Fn(&str) -> Result<String, String>,
+) -> Result<Option<String>, String> {
+    if os == "freebsd" && arch == "x86_64" {
+        return Err("Update checks are disabled on this FreeBSD build".into());
+    }
     // Primary: our own endpoint.
-    if let Ok(body) = fetch_text(VERSION_JSON_URL) {
+    if let Ok(body) = fetch(VERSION_JSON_URL) {
         if let Some(v) = tempo_app::update::parse_latest_from_endpoint(&body) {
             return Ok(Some(v));
         }
         // Reachable but unparseable — fall through to the SF feed as a cross-check.
     }
     // Fallback: SourceForge. An error here (with the endpoint also unavailable) means offline.
-    let body = fetch_text(BEST_RELEASE_URL)?;
+    let body = fetch(BEST_RELEASE_URL)?;
     Ok(tempo_app::update::parse_latest_version(&body))
 }
 
@@ -76882,6 +76893,28 @@ mod tests {
                 "{bundle:?}"
             );
         }
+    }
+
+    #[test]
+    fn freebsd_x86_64_skips_release_feeds() {
+        use std::cell::Cell;
+
+        let calls = Cell::new(0);
+        let fetch = |url: &str| {
+            calls.set(calls.get() + 1);
+            assert_eq!(url, super::VERSION_JSON_URL);
+            Ok(r#"{"latest":"1.26.4"}"#.to_string())
+        };
+
+        assert!(super::fetch_latest_version_for_target("freebsd", "x86_64", &fetch).is_err());
+        assert_eq!(calls.get(), 0);
+        for (os, arch) in [("linux", "x86_64"), ("freebsd", "aarch64")] {
+            assert_eq!(
+                super::fetch_latest_version_for_target(os, arch, &fetch).unwrap(),
+                Some("1.26.4".to_string())
+            );
+        }
+        assert_eq!(calls.get(), 2);
     }
 
     #[test]
