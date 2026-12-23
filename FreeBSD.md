@@ -62,6 +62,44 @@ npm --prefix ui run build
 The frontend build must succeed before the Tauri build. It produces `ui/dist`, which the Tauri
 build script embeds.
 
+### 3. Make an external sound card selectable
+
+FreeBSD lists sound cards as OSS devices, but Nexus uses CPAL's ALSA backend. A card listed in
+`/dev/sndstat` does not automatically appear in the Nexus audio settings. First identify the card:
+
+```sh
+cat /dev/sndstat
+```
+
+For example, if the radio's card is `pcm4`, add this PCM definition to `~/.asoundrc`. If the file
+already exists, add the definition to it rather than replacing its other settings. Change the
+device path and description to match your card; use a different PCM name for each card.
+
+```text
+pcm.nexus_radio {
+  type oss
+  device "/dev/dsp4"
+  hint {
+    show on
+    description "Radio audio (OSS pcm4)"
+  }
+}
+```
+
+Check that ALSA lists `nexus_radio` for the directions the card supports:
+
+```sh
+arecord -L
+aplay -L
+```
+
+Restart Nexus and select `nexus_radio` in the audio settings. These listing checks do not prove
+that Nexus can open the card or that it carries radio audio; another application holding the
+device, permissions, or the selected mixer source can still prevent usable capture or playback.
+Check the card's mixer and verify receive audio using the checklist below before testing transmit.
+USB devices can be renumbered after a reconnect or restart: recheck `/dev/sndstat` and update
+the `/dev/dspN` path before using the mapping again.
+
 ## Environment details
 
 Reference environment: FreeBSD 15.2-RELEASE amd64, Rust 1.93.1 via rustup, Node 26/npm 12,
@@ -180,8 +218,8 @@ RUSTFLAGS='-C relocation-model=static' cargo test --target x86_64-unknown-freebs
   a new source build manually.
 - Start-at-login is unsupported on FreeBSD. The setting must remain unavailable or report
   `launchAtLoginUnsupported`; do not assume that a desktop entry was created.
-- CPAL uses ALSA on FreeBSD. OSS devices such as `/dev/dspN` are surfaced with their device
-  addresses, and a device name alone is not sufficient to determine the correct radio input.
+- CPAL uses ALSA on FreeBSD. OSS devices such as `/dev/dspN` may need an ALSA mapping before
+  they appear in Nexus, and a device name alone does not determine the correct radio input.
 - GStreamer playback requires `gstreamer1-plugins-good`, `gstreamer1-plugins-alsa`, and
   `gstreamer1-plugins-fdkaac`. Run the `gst-inspect-1.0` checks before troubleshooting.
 - The DeepCW model is not tracked; a debug build can run without AI CW decoding. A release
