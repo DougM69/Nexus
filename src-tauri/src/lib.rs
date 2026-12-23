@@ -159,8 +159,8 @@ mod remote_service;
 /// The Stations on this network window: the Connect to my station… window, on the PC an operator
 /// works from (Windows only). The page in it reaches no command — see the module header.
 mod remote_window;
-/// What draws the window on Linux, for the diagnostic log.
-#[cfg(target_os = "linux")]
+/// What draws the window on Linux and FreeBSD, for the diagnostic log.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod render_log;
 #[cfg(test)]
 mod sat_fix_tests;
@@ -216,6 +216,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::Manager;
 use tauri::State;
+#[cfg(not(target_os = "freebsd"))]
 use tauri_plugin_updater::UpdaterExt;
 use tempo_app::dto::{
     AppSnapshot, DiagnosticsReportDto, ImportStats, LoggedQso, LotwSyncResult, MeterReadout,
@@ -36949,20 +36950,32 @@ fn set_launch_at_login(
     state: State<'_, SharedEngine>,
     on: bool,
 ) -> Result<AppSnapshot, String> {
-    use tauri_plugin_autostart::ManagerExt;
-    let launcher = app.autolaunch();
-    let changed = if on {
-        launcher.enable()
-    } else {
-        launcher.disable()
-    };
-    changed.map_err(|_| "launchAtLoginUnsupported".to_string())?;
+    apply_autostart(&app, on)?;
     let mut eng = engine_lock(&state);
     let s = eng.set_launch_at_login(on);
     persist_settings(s.clone(), |e| {
         eprintln!("tempo: failed to persist start at sign-in: {e}")
     });
     Ok(eng.snapshot())
+}
+
+fn apply_autostart<R: tauri::Runtime>(app: &tauri::AppHandle<R>, on: bool) -> Result<(), String> {
+    #[cfg(target_os = "freebsd")]
+    {
+        let _ = (app, on);
+        Err("launchAtLoginUnsupported".to_string())
+    }
+    #[cfg(not(target_os = "freebsd"))]
+    {
+        use tauri_plugin_autostart::ManagerExt;
+        let launcher = app.autolaunch();
+        let changed = if on {
+            launcher.enable()
+        } else {
+            launcher.disable()
+        };
+        changed.map_err(|_| "launchAtLoginUnsupported".to_string())
+    }
 }
 
 /// Record that Remote's one-time "start Nexus at sign-in?" offer was answered, either way, so it
@@ -59040,20 +59053,27 @@ fn restart_app(app: tauri::AppHandle) {
 
 /// The GitHub releases API — lists pre-releases too (unlike the `/releases/latest` redirect the
 /// stable feed uses). 20 is far more than the few betas a cycle ever has in flight.
+#[cfg(not(target_os = "freebsd"))]
 const GITHUB_RELEASES_URL: &str = "https://api.github.com/repos/kd9taw/Nexus/releases?per_page=20";
 
 /// Holds the pending beta `Update` between the check that found it and the install the operator
 /// presses — the JS side cannot carry a Rust `Update` handle, so it lives here. `None` until a
 /// check finds a newer beta; taken (not cloned) at install time so a double-press can't double-run.
 #[derive(Default)]
+#[cfg(not(target_os = "freebsd"))]
 struct BetaUpdateState(std::sync::Mutex<Option<PendingBeta>>);
 
 /// The beta build waiting to be installed, and its download once there is one: a hand-off that
 /// refused keeps it, so the next press installs without downloading again.
+#[cfg(not(target_os = "freebsd"))]
 struct PendingBeta {
     update: tauri_plugin_updater::Update,
     bytes: Option<Vec<u8>>,
 }
+
+#[derive(Default)]
+#[cfg(target_os = "freebsd")]
+struct BetaUpdateState;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59070,6 +59090,7 @@ struct BetaUpdateInfo {
 /// up to date or nothing installable; `Err` = a fetch/parse failure (the frontend treats it
 /// silently, exactly as the stable check does). Called only while `beta_updates` is on.
 #[tauri::command]
+#[cfg(not(target_os = "freebsd"))]
 async fn check_beta_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, BetaUpdateState>,
@@ -59114,6 +59135,12 @@ async fn check_beta_update(
     }
 }
 
+#[tauri::command]
+#[cfg(target_os = "freebsd")]
+async fn check_beta_update() -> Result<Option<BetaUpdateInfo>, String> {
+    Err("Self-update is not supported on FreeBSD".into())
+}
+
 /// Download and install the beta `Update` the last check stashed. Mirrors the stable path's
 /// choreography, reusing its pieces: the frontend calls `update_install_block` (refuse while the
 /// radio is busy) and `prepare_update_install` (flush before Windows' in-`install()` `exit(0)`)
@@ -59127,6 +59154,7 @@ async fn check_beta_update(
 /// runs between the download and the installer: `Ok(Some(reason))` = a transmission started
 /// meanwhile, nothing installed, and the download kept for the next press; `Ok(None)` = installed.
 #[tauri::command]
+#[cfg(not(target_os = "freebsd"))]
 async fn install_beta_update(
     app: tauri::AppHandle,
     state: tauri::State<'_, BetaUpdateState>,
@@ -59163,6 +59191,12 @@ async fn install_beta_update(
     }
     update.install(bytes).map_err(|e| e.to_string())?;
     Ok(None)
+}
+
+#[tauri::command]
+#[cfg(target_os = "freebsd")]
+async fn install_beta_update() -> Result<(), String> {
+    Err("Self-update is not supported on FreeBSD".into())
 }
 
 /// Our own update endpoint (schema 1): a `version.json` with a direct `"latest"` field. Primary,
@@ -59205,10 +59239,11 @@ struct UpdateInfo {
 /// stamps nothing there.
 fn self_updates(bundle: Option<&tauri::utils::config::BundleType>) -> bool {
     use tauri::utils::config::BundleType;
-    matches!(
-        bundle,
-        Some(BundleType::Nsis | BundleType::AppImage | BundleType::App)
-    )
+    !cfg!(target_os = "freebsd")
+        && matches!(
+            bundle,
+            Some(BundleType::Nsis | BundleType::AppImage | BundleType::App)
+        )
 }
 
 /// How this install takes an update: see [`update_route`].
@@ -60558,7 +60593,7 @@ pub fn run() {
     // is the very first thing run() does. On some computers it is this path that crawls
     // (#670), so Settings ▸ App ▸ Performance can turn the renderer back on from the next
     // start (`render_log::renderer_to_set`); a value set in the environment wins over both.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let renderer_set_by = {
         let found = std::env::var_os(render_log::RENDERER);
         let mark = std::env::var_os(render_log::SET_BY_NEXUS);
@@ -60598,7 +60633,7 @@ pub fn run() {
             std::env::consts::ARCH
         ),
     );
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         let offered = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
         tempo_core::applog::info(
@@ -63964,6 +63999,14 @@ fn context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
 }
 
+fn with_platform_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    #[cfg(not(target_os = "freebsd"))]
+    let builder = builder
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::Builder::new().build());
+    builder
+}
+
 /// One attempt at building the Tauri application.
 ///
 /// Split out of [`run`] for exactly one reason: it has to be callable TWICE. `build()` used to
@@ -63981,12 +64024,10 @@ fn build_app(d: BuildDeps) -> tauri::Result<tauri::App> {
     let launch = d.clone();
     // The whole-log tallies, shared with the Logbook's answers (its award-need filter).
     let log_tallies = LogTallies::default();
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        // Start at sign-in. Driven from Rust only (`set_launch_at_login`); no capability entry.
-        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_notification::init());
+    with_platform_plugins(builder)
         // The data-folder picker (#289). Driven from Rust only (`pick_data_folder`); no
         // capability entry, so the webview cannot open a dialog of its own.
         .plugin(tauri_plugin_dialog::init())
@@ -76835,7 +76876,11 @@ mod tests {
             (Some(BundleType::Dmg), false),
             (None, false),
         ] {
-            assert_eq!(super::self_updates(bundle.as_ref()), expected, "{bundle:?}");
+            assert_eq!(
+                super::self_updates(bundle.as_ref()),
+                expected && !cfg!(target_os = "freebsd"),
+                "{bundle:?}"
+            );
         }
     }
 

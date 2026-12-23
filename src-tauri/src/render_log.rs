@@ -1,5 +1,5 @@
-//! What draws the window on Linux, as one line at the top of the diagnostic log: the WebKitGTK
-//! version in use, the DMABUF renderer variable and who set it, and the desktop session's type.
+//! What draws the window on Linux and FreeBSD, as one line at the top of the diagnostic log:
+//! the WebKitGTK version, the DMABUF renderer variable and who set it, and the session's type.
 //! A slow-screen report cannot be judged without them: the distribution updates WebKitGTK on its
 //! own, and the variable decides whether the processor or the graphics hardware paints the page.
 //!
@@ -36,7 +36,7 @@ fn ours(found: &OsStr, mark: Option<&OsStr>) -> bool {
 }
 
 /// The value Nexus sets [`RENDERER`] to at this launch, or `None` to leave the operator's own.
-/// Unticked is the value Nexus has always set (`1`); ticked is `0`. Linux only, by its caller.
+/// Unticked is the value Nexus has always set (`1`); ticked is `0`.
 pub(crate) fn renderer_to_set(
     found: Option<&OsStr>,
     mark: Option<&OsStr>,
@@ -74,6 +74,7 @@ pub(crate) fn graphics_card_in(base: &Path) -> bool {
 
 /// Save the choice in `base`, for the next start: through a per-process temp file and a rename, so
 /// a Nexus starting meanwhile reads the old choice or the new one, never half of either.
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) fn write_graphics_card_in(base: &Path, on: bool) -> Result<(), String> {
     std::fs::create_dir_all(base)
         .map_err(|e| format!("Could not create {}: {e}", base.display()))?;
@@ -225,8 +226,8 @@ mod tests {
         assert!(!graphics_card_in(&dir));
     }
 
-    /// `run()`'s first statement, as text: the choice is read and the variable set there, on Linux
-    /// alone, before the log, the tray, any thread or the window.
+    /// `run()`'s first statement, as text: the choice is read and the variable set there on Linux
+    /// and FreeBSD, before the log, the tray, any thread or the window.
     fn run_start() -> &'static str {
         let src = include_str!("lib.rs");
         let at = src.find("\npub fn run() {").expect("lib.rs has run()");
@@ -234,14 +235,14 @@ mod tests {
     }
 
     #[test]
-    fn the_choice_is_read_before_anything_starts_and_only_on_linux() {
+    fn the_choice_is_read_before_anything_starts_on_gtk_platforms() {
         let run = run_start();
-        let block = "    #[cfg(target_os = \"linux\")]\n    let renderer_set_by = {";
+        let block = "    #[cfg(any(target_os = \"linux\", target_os = \"freebsd\"))]\n    let renderer_set_by = {";
         let first = run.find("#[").expect("an attribute in run()");
         assert_eq!(
             run.find(block),
             Some(first - 4),
-            "the renderer block is run()'s first statement and is Linux-only"
+            "the renderer block is run()'s first statement on Linux and FreeBSD"
         );
         let body = &run[first..run.find("\n    };\n").expect("the block ends")];
         let read = body
@@ -274,7 +275,7 @@ mod tests {
 
     #[test]
     fn the_commands_build_and_answer_on_every_platform() {
-        // This module is Linux-only, so each command has a body for elsewhere that does not
+        // The commands use the setting on Linux only; each has a body elsewhere that does not
         // reach it: off, and a save that refuses. Windows and macOS never offer the box.
         for name in ["get_use_graphics_card", "set_use_graphics_card"] {
             let body = command(name);

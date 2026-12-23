@@ -106,5 +106,13 @@ fn main() {
         }
     }
 
-    tauri_build::build();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("freebsd") {
+        println!("cargo:rerun-if-changed=capabilities-freebsd");
+        tauri_build::try_build(
+            tauri_build::Attributes::new().capabilities_path_pattern("capabilities-freebsd/*.json"),
+        )
+        .expect("build FreeBSD Tauri capabilities");
+    } else {
+        tauri_build::build();
+    }
 }

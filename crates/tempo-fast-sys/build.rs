@@ -129,6 +129,9 @@ fn main() {
         }
         println!("cargo:rustc-link-lib=dylib=c++");
     } else {
+        if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("freebsd") {
+            emit_fftw_search_paths();
+        }
         link_openmp(&env::var("FC").unwrap_or_else(|_| "gfortran".into()));
         println!("cargo:rustc-link-lib=dylib=gfortran");
         println!("cargo:rustc-link-lib=dylib=fftw3f");
@@ -238,6 +241,10 @@ fn emit_macos_runtime_search_paths() {
         println!("cargo:rustc-link-search=native={}", dir.display());
     }
 
+    emit_fftw_search_paths();
+}
+
+fn emit_fftw_search_paths() {
     if let Ok(out) = Command::new("pkg-config")
         .args(["--libs-only-L", "fftw3f"])
         .output()

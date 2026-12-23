@@ -75,20 +75,6 @@ tauri-plugin-opener = "2"
 # updater. Apache-2.0 OR MIT — compatible with our GPL-3.0-only. OSS-integration checklist
 # run 2026-08-17; NOTICE updated. Called from Rust (os_notify), so no ACL capability entry.
 tauri-plugin-notification = "2"
-# Signed self-update (0.17.17). Apache-2.0 OR MIT (Tauri first-party, same licence as tauri
-# itself, already vendored) — compatible with our GPL-3.0-only. OSS-integration checklist run
-# 2026-07-25; NOTICE updated.
-# Without the default `zip` feature: it only unpacks a .zip (Windows) or .tar.gz (Linux)
-# payload, and ours are the bare NSIS -setup.exe and the bare AppImage, which take the
-# non-archive path either way (macOS .app.tar.gz extraction is not behind the feature). It
-# also drops zip 4.x and its RustSec advisories from the shipped tree.
-tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
-# "Start Nexus when I sign in to this computer" (Settings ▸ Start at sign-in), so a Remote
-# station survives a reboot. Tauri first-party, Apache-2.0 OR MIT; it pulls auto-launch (MIT),
-# dirs (MIT OR Apache-2.0) and winreg (MIT) — all compatible with our GPL-3.0-only. Writes the
-# Windows Run key / macOS LaunchAgent / XDG autostart entry. Called from Rust
-# (set_launch_at_login), so no ACL capability entry.
-tauri-plugin-autostart = "2"
 # The OS folder picker behind Settings ▸ App ▸ Data & log folder (#289) — the operator was
 # otherwise typing a full filesystem path, and a typo there does not fail, it silently opens a
 # DIFFERENT folder. Tauri first-party, Apache-2.0 OR MIT; it pulls tauri-plugin-fs (Apache-2.0
@@ -196,6 +182,22 @@ tempo-audio = { path = "../crates/tempo-audio", optional = true }
 # it is approval-gated. Do not ship a release from this without it.
 [target.'cfg(target_os = "linux")'.dependencies]
 gdk = "0.18"
+
+[target.'cfg(not(target_os = "freebsd"))'.dependencies]
+# Signed self-update (0.17.17). Apache-2.0 OR MIT (Tauri first-party, same licence as tauri
+# itself, already vendored) — compatible with our GPL-3.0-only. OSS-integration checklist run
+# 2026-07-25; NOTICE updated.
+# Without the default `zip` feature: it only unpacks a .zip (Windows) or .tar.gz (Linux)
+# payload, and ours are the bare NSIS -setup.exe and the bare AppImage, which take the
+# non-archive path either way (macOS .app.tar.gz extraction is not behind the feature). It
+# also drops zip 4.x and its RustSec advisories from the shipped tree.
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls"] }
+# "Start Nexus when I sign in to this computer" (Settings ▸ Start at sign-in), so a Remote
+# station survives a reboot. Tauri first-party, Apache-2.0 OR MIT; it pulls auto-launch (MIT),
+# dirs (MIT OR Apache-2.0) and winreg (MIT) — all compatible with our GPL-3.0-only. Writes the
+# Windows Run key / macOS LaunchAgent / XDG autostart entry. Called from Rust
+# (set_launch_at_login), so no ACL capability entry.
+tauri-plugin-autostart = "2"
 
 # The windows' keys: WebView2's own browser accelerators switched off in every Nexus window
 # (`ICoreWebView2Settings3::SetAreBrowserAcceleratorKeysEnabled`, `src/browser_keys.rs`), and F11

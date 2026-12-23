@@ -1001,18 +1001,23 @@ fn enumerate_devices() -> (Vec<AudioDevice>, Vec<AudioDevice>) {
 /// system default — the laptop microphone, with TX audio going to the speakers while PTT still
 /// keys the rig. That is the dead carrier `resolve_configured` exists to prevent.
 ///
-/// Confined to Linux deliberately. WASAPI's `description().name()` is `DEVPKEY_Device_FriendlyName`
-/// and CoreAudio's is the device name — both exactly what 0.15's `name()` returned, and neither
+/// Used on Linux and FreeBSD, where cpal uses ALSA. WASAPI's `description().name()` is
+/// `DEVPKEY_Device_FriendlyName` and CoreAudio's is the device name — both exactly what 0.15's
+/// `name()` returned, and neither
 /// sets `driver`, so those hosts keep the string the operator's saved config already holds.
 /// See `device_naming_tests` for the guard, which runs against the REAL host because the
 /// `NamedDevice` stand-ins cannot see this.
 pub(crate) fn cpal_device_name(d: &cpal::Device) -> Option<String> {
     let desc = d.description().ok()?;
-    #[cfg(target_os = "linux")]
+    Some(cpal_description_name(&desc))
+}
+
+fn cpal_description_name(desc: &cpal::DeviceDescription) -> String {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if let Some(pcm_id) = desc.driver() {
-        return Some(pcm_id.to_string());
+        return pcm_id.to_string();
     }
-    Some(desc.name().to_string())
+    desc.name().to_string()
 }
 
 /// Anything that can report its device name.
@@ -3342,6 +3347,61 @@ mod tx_unit_end_tests {
         assert_eq!(card.counted, 1, "the stall, and not the end");
     }
 
+    /// Repeated TX rounds must not accumulate underruns or leave queued audio behind. This is a
+    /// deterministic soak over the real callback and producer, covering FT, CW, PSK and a paced
+    /// beacon-style over without requiring a radio or an on-air transmission.
+    #[test]
+    fn repeated_tx_rounds_leave_the_audio_path_clean() {
+        let mut card = Card::new(CARD_RATE as usize * super::TX_RING_SECONDS);
+        let ft = ft8_over();
+        let cw = cw_word("N0CALL");
+        let psk = (0..36_000)
+            .map(|i| (i as f32 * 0.26).sin() * 0.4)
+            .collect::<Vec<_>>();
+        let beacon: Vec<f32> = (0..MODEM_RATE as usize * 111)
+            .map(|i| (i as f32 * 0.3).sin() * 0.25)
+            .collect();
+
+        for round in 0usize..100 {
+            card.play(&ft);
+            card.mark_unit_end();
+            card.play_out(480, 20);
+
+            card.play(&cw);
+            card.mark_unit_end();
+            card.play_out(512, WORD_SPACE_MS);
+
+            card.play(&psk);
+            card.mark_unit_end();
+            card.play_out(441, 40);
+
+            if round.is_multiple_of(20) {
+                let mut paced = Card::new(CARD_RATE as usize);
+                paced.play(&beacon);
+                paced.mark_unit_end();
+                assert!(!paced.tx.tx_pending.is_empty(), "premise: beacon is paced");
+                paced.play_out(480, 1_000);
+                assert_eq!(paced.counted, 0, "paced beacon round {round}");
+                assert!(paced.ring.is_empty(), "paced beacon left ring audio");
+                assert!(
+                    paced.tx.tx_pending.is_empty(),
+                    "paced beacon left queued audio"
+                );
+            }
+        }
+
+        assert_eq!(card.counted, 0, "soak accumulated no underruns");
+        assert!(card.ring.is_empty(), "soak left ring audio");
+        assert!(card.tx.tx_pending.is_empty(), "soak left queued audio");
+
+        card.play(&ft);
+        card.mark_unit_end();
+        card.tx.flush(None, &card.ring, true);
+        card.play_out(480, 0);
+        assert!(card.ring.is_empty(), "Stop TX left ring audio");
+        assert!(card.tx.tx_pending.is_empty(), "Stop TX left queued audio");
+    }
+
     /// The real callback is wired to the operator's reading: an unmarked dry block moves
     /// `audio_health()`, and a marked one returns false.
     #[test]
@@ -4255,6 +4315,92 @@ mod tx_route_tests {
 mod device_naming_tests {
     use super::{cpal_device_name, resolve_configured, NamedDevice};
     use cpal::traits::HostTrait;
+
+    #[test]
+    #[cfg(target_os = "freebsd")]
+    fn freebsd_device_uses_pcm_address() {
+        let desc = cpal::DeviceDescriptionBuilder::new("USB AUDIO CODEC")
+            .driver("oss:/dev/dsp4")
+            .build();
+        assert_eq!(super::cpal_description_name(&desc), "oss:/dev/dsp4");
+        let without_driver = cpal::DeviceDescriptionBuilder::new("default").build();
+        assert_eq!(super::cpal_description_name(&without_driver), "default");
+    }
+
+    #[test]
+    #[cfg(target_os = "freebsd")]
+    fn freebsd_pcm4_default_input_format() {
+        use cpal::traits::DeviceTrait;
+        let host = cpal::default_host();
+        let mut found = None;
+        for device in host.input_devices().into_iter().flatten() {
+            let name = cpal_device_name(&device);
+            if name.as_deref() == Some("nexus_ic7700") {
+                found = Some((name, device.default_input_config().ok()));
+                break;
+            }
+        }
+        let (name, config) = found.expect("nexus_ic7700 must be enumerated");
+        let config = config.expect("PCM4 default input config must be available");
+        eprintln!(
+            "PCM4 device={name:?} rate={} channels={} format={:?}",
+            config.sample_rate(),
+            config.channels(),
+            config.sample_format(),
+        );
+        assert_eq!(config.sample_rate(), 48_000);
+        assert_eq!(config.channels(), 2);
+    }
+
+    #[test]
+    #[cfg(target_os = "freebsd")]
+    fn freebsd_pcm4_delivers_nonzero_samples() {
+        use cpal::traits::{DeviceTrait, StreamTrait};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+
+        let host = cpal::default_host();
+        let mut device = None;
+        for candidate in host.input_devices().into_iter().flatten() {
+            if cpal_device_name(&candidate).as_deref() == Some("nexus_ic7700") {
+                device = Some(candidate);
+                break;
+            }
+        }
+        let device = device.expect("nexus_ic7700 must be enumerated");
+        let config = device
+            .default_input_config()
+            .expect("PCM4 config must be available");
+        assert_eq!(config.sample_format(), cpal::SampleFormat::I32);
+
+        let sample_count = Arc::new(AtomicU64::new(0));
+        let nonzero_count = Arc::new(AtomicU64::new(0));
+        let sample_count_out = Arc::clone(&sample_count);
+        let nonzero_count_out = Arc::clone(&nonzero_count);
+        let stream = device
+            .build_input_stream(
+                config.config(),
+                move |data: &[i32], _| {
+                    sample_count_out.fetch_add(data.len() as u64, Ordering::Relaxed);
+                    nonzero_count_out.fetch_add(
+                        data.iter().filter(|&&sample| sample != 0).count() as u64,
+                        Ordering::Relaxed,
+                    );
+                },
+                |error| eprintln!("PCM4 callback error: {error}"),
+                None,
+            )
+            .expect("PCM4 capture stream must open");
+        stream.play().expect("PCM4 capture stream must start");
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        drop(stream);
+
+        let samples = sample_count.load(Ordering::Relaxed);
+        let nonzero = nonzero_count.load(Ordering::Relaxed);
+        eprintln!("PCM4 callback samples={samples} nonzero={nonzero}");
+        assert!(samples > 0, "PCM4 delivered no callback samples");
+        assert!(nonzero > 0, "PCM4 delivered all-zero callback samples");
+    }
     // `DeviceTrait` is used ONLY by the Linux-gated test below, so importing it unconditionally
     // makes it unused on macOS and Windows — and `-D warnings` turns that into a build failure.
     // Gated rather than `allow`ed: the import now exists exactly where it is used.
